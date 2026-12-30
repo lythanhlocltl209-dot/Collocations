@@ -4,20 +4,28 @@ import {
   BookOpen,
   BrainCircuit,
   ChartColumn,
+  FileCheck2,
   House,
   Layers,
   LogIn,
   LogOut,
   Menu,
   Moon,
+  NotebookPen,
   Route as RouteIcon,
   Search,
+  Settings,
+  Sparkles,
   Sun,
   Target,
   Trophy,
+  Wand2,
   X,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
+import { OfflineIndicator, PWAInstallButton } from "@/components/PWAControls";
+import { SettingsDialog } from "@/components/SettingsDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLearning } from "@/context/LearningContext";
@@ -34,6 +42,12 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { key: "home", to: "/", label: "Bảng điều khiển", tab: "Trang chủ", icon: House },
   {
+    key: "dailyMix",
+    to: "/daily-mix",
+    label: "Daily Mix 15 phút",
+    icon: Sparkles,
+  },
+  {
     key: "vocab",
     to: "/vocabulary",
     label: "Thư viện từ vựng",
@@ -41,12 +55,24 @@ const NAV_ITEMS: NavItem[] = [
     icon: BookOpen,
   },
   {
-    key: "exam",
-    to: "/practice",
-    label: "Thi thử THPTQG",
-    tab: "Thi thử",
-    icon: Trophy,
+    key: "exams2026",
+    to: "/exams",
+    label: "Kho đề 2026",
+    tab: "Đề 2026",
+    icon: FileCheck2,
     exam: true,
+  },
+  {
+    key: "errorNotebook",
+    to: "/error-notebook",
+    label: "Sổ tay lỗi sai",
+    icon: NotebookPen,
+  },
+  {
+    key: "aiStudio",
+    to: "/ai-studio",
+    label: "AI Studio",
+    icon: Wand2,
   },
   {
     key: "flash",
@@ -61,6 +87,18 @@ const NAV_ITEMS: NavItem[] = [
     label: "Luyện tập",
     tab: "Luyện tập",
     icon: Target,
+  },
+  {
+    key: "synonymSprint",
+    to: "/synonym-sprint",
+    label: "Synonym Sprint 60s",
+    icon: Zap,
+  },
+  {
+    key: "quickExam",
+    to: "/practice?mode=exam_simulation",
+    label: "Thi nhanh 20 câu",
+    icon: Trophy,
   },
   { key: "review", to: "/review", label: "Ôn tập thông minh", icon: BrainCircuit },
   {
@@ -110,6 +148,31 @@ const ROUTE_TITLES: Record<string, { title: string; description: string }> = {
     description:
       "Chinh phục collocation theo 5 cấp độ từ nền tảng B2, bẫy đồng nghĩa THPTQG đến vận dụng C1+ nâng cao.",
   },
+  "/exams": {
+    title: "Kho đề thi thử THPT 2026 (40 câu/50 phút) — Collocation Master",
+    description:
+      "Làm đề chuẩn THPT 2026 40 câu / 50 phút, phân loại theo Bộ GD&ĐT / KSCL / Cơ bản / Trường sở 2027, nhập JSON và AI điền bù lời giải.",
+  },
+  "/error-notebook": {
+    title: "Sổ tay lỗi sai SRS — Collocation Master",
+    description:
+      "Ôn lại các câu thi thử THPT 2026 làm sai theo chu kỳ lặp lại ngắt quãng 1 – 3 – 7 ngày.",
+  },
+  "/daily-mix": {
+    title: "Daily Mix 15 phút — Collocation Master",
+    description:
+      "Phiên học nhanh mỗi ngày: 10 Flashcard đến hạn, 5 câu Sổ tay lỗi sai và 1 bài đọc điền 6 chỗ trống.",
+  },
+  "/synonym-sprint": {
+    title: "Synonym Sprint 60 giây — Collocation Master",
+    description:
+      "Phản xạ nhanh từ đồng nghĩa và tránh bẫy nhầm lẫn collocation THPT 2026 trong 60 giây.",
+  },
+  "/ai-studio": {
+    title: "AI Studio Tạo đề THPT 2026 — Collocation Master",
+    description:
+      "Tự tạo câu hỏi hoặc nguyên đề 40 câu chuẩn THPT 2026 theo vai trò AI, bối cảnh và trình độ B2–C1+.",
+  },
   "/auth": {
     title: "Đăng nhập & Đồng bộ — Collocation Master",
     description:
@@ -124,12 +187,12 @@ const ROUTE_TITLES: Record<string, { title: string; description: string }> = {
 function useIsNavActive() {
   const { pathname } = useLocation();
   const [searchParams] = useSearchParams();
-  const isExam =
+  const isQuickExam =
     pathname === "/practice" && searchParams.get("mode") === "exam_simulation";
   return (item: NavItem) => {
-    if (item.exam) return isExam;
+    if (item.key === "quickExam") return isQuickExam;
     if (item.to === "/") return pathname === "/";
-    if (item.to === "/practice") return pathname === "/practice" && !isExam;
+    if (item.to === "/practice") return pathname === "/practice" && !isQuickExam;
     return pathname.startsWith(item.to);
   };
 }
@@ -145,22 +208,33 @@ function NavLinkItem({
   onClick?: () => void;
   children: ReactNode;
 }) {
-  const href = item.exam ? "/practice?mode=exam_simulation" : item.to;
   return (
-    <Link to={href} className={className} onClick={onClick}>
+    <Link to={item.to} className={className} onClick={onClick}>
       {children}
     </Link>
   );
 }
 
-function TopHeader({ onMenu }: { onMenu: () => void }) {
+function TopHeader({
+  onMenu,
+  onOpenSettings,
+}: {
+  onMenu: () => void;
+  onOpenSettings: () => void;
+}) {
   const { collocations, theme, toggleTheme, user, signOut } = useLearning();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [focused, setFocused] = useState(false);
 
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedQuery(query), 150);
+    return () => window.clearTimeout(id);
+  }, [query]);
+
   const suggestions = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     if (q.length < 2) return [];
     return collocations
       .filter(
@@ -169,10 +243,11 @@ function TopHeader({ onMenu }: { onMenu: () => void }) {
           c.vietnamese_meaning.toLowerCase().includes(q),
       )
       .slice(0, 6);
-  }, [query, collocations]);
+  }, [debouncedQuery, collocations]);
 
   function submitSearch(term: string) {
     setQuery("");
+    setDebouncedQuery("");
     setFocused(false);
     navigate(`/vocabulary?q=${encodeURIComponent(term)}`);
   }
@@ -228,6 +303,18 @@ function TopHeader({ onMenu }: { onMenu: () => void }) {
       </form>
 
       <div className="ml-auto flex shrink-0 items-center gap-1">
+        <PWAInstallButton compact />
+
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-11 w-11 sm:h-9 sm:w-9"
+          aria-label="Cài đặt học tập"
+          onClick={onOpenSettings}
+        >
+          <Settings className="h-4 w-4" />
+        </Button>
+
         <Button
           variant="ghost"
           size="icon"
@@ -264,14 +351,23 @@ function TopHeader({ onMenu }: { onMenu: () => void }) {
 export function AppShell({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const isActive = useIsNavActive();
 
   useEffect(() => {
-    const meta = ROUTE_TITLES[pathname] ?? {
-      title: "Collocation Master — Luyện collocation THPTQG",
-      description:
-        "Học hơn 300 cụm từ B2–C1 cho kỳ thi THPTQG với flashcard, luyện tập và ôn tập thông minh.",
-    };
+    const meta =
+      ROUTE_TITLES[pathname] ??
+      (pathname.startsWith("/exams/")
+        ? {
+            title: "Phòng thi thử THPT 2026 — Collocation Master",
+            description:
+              "Làm đề thi thử Tiếng Anh tốt nghiệp THPT 2026 bấm giờ 50 phút, chia đôi màn hình và xem giải thích chi tiết.",
+          }
+        : {
+            title: "Collocation Master — Luyện collocation & Đề THPT 2026",
+            description:
+              "Học hơn 300 cụm từ B2–C1 và luyện đề thi thử THPT 2026 chuẩn 40 câu/50 phút.",
+          });
     document.title = meta.title;
     const descEl = document.querySelector('meta[name="description"]');
     if (descEl) descEl.setAttribute("content", meta.description);
@@ -284,11 +380,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 border-r border-border bg-card transition-transform lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-border bg-card transition-transform lg:translate-x-0 ${
           drawerOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <div className="flex h-16 items-center justify-between px-5">
+        <div className="flex h-16 shrink-0 items-center justify-between px-5">
           <Link
             to="/"
             className="font-heading text-xl font-bold text-primary"
@@ -305,7 +401,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </button>
         </div>
 
-        <nav className="space-y-1 px-3">
+        <nav className="flex-1 space-y-1 overflow-y-auto px-3 pb-4">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = isActive(item);
@@ -314,7 +410,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 key={item.key}
                 item={item}
                 onClick={() => setDrawerOpen(false)}
-                className={`flex min-h-11 items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors hover:bg-lavender hover:text-lavender-foreground ${
+                className={`flex min-h-10 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors hover:bg-lavender hover:text-lavender-foreground ${
                   active ? "bg-lavender text-lavender-foreground" : "text-muted-foreground"
                 }`}
               >
@@ -326,6 +422,22 @@ export function AppShell({ children }: { children: ReactNode }) {
             );
           })}
         </nav>
+
+        <div className="shrink-0 space-y-1.5 border-t border-border p-3">
+          <PWAInstallButton />
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-9 w-full justify-start gap-2 text-muted-foreground hover:text-foreground"
+            onClick={() => {
+              setDrawerOpen(false);
+              setSettingsOpen(true);
+            }}
+          >
+            <Settings className="h-4 w-4" /> Cài đặt học tập
+          </Button>
+        </div>
       </aside>
 
       {drawerOpen && (
@@ -336,11 +448,17 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
 
       <div className="lg:pl-64">
-        <TopHeader onMenu={() => setDrawerOpen(true)} />
+        <TopHeader
+          onMenu={() => setDrawerOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+        <OfflineIndicator />
         <main className="mx-auto max-w-6xl px-4 pt-5 pb-[calc(6rem_+_env(safe-area-inset-bottom))] sm:px-6 lg:py-6">
           {children}
         </main>
       </div>
+
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
 
       <nav
         aria-label="Điều hướng nhanh"

@@ -9,7 +9,6 @@ import {
   RotateCw,
   Shuffle,
   Sparkles,
-  Volume2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -32,7 +31,14 @@ import {
   isDueForReview,
   type FlashcardRating,
 } from "@/lib/srs";
-import { speakEnglish } from "@/lib/tts";
+import { SpeakButton } from "@/components/SpeakButton";
+import {
+  playCollocationAudio,
+  setAutoPlayFlashcard,
+  setSpeechRate,
+  stopSpeaking,
+  useSpeechState,
+} from "@/lib/tts";
 
 export function FlashcardsPage() {
   const [searchParams] = useSearchParams();
@@ -46,6 +52,7 @@ export function FlashcardsPage() {
   const [index, setIndex] = useState(0);
   const [reviewedInSession, setReviewedInSession] = useState(0);
   const [shuffledIds, setShuffledIds] = useState<string[] | null>(null);
+  const speech = useSpeechState();
 
   const filteredCards = useMemo(() => {
     let list = collocations;
@@ -170,6 +177,31 @@ export function FlashcardsPage() {
     }
   }, [flipped, safeIndex]);
 
+  // Auto-play pronunciation when moving to a new card if enabled
+  const lastAutoPlayedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!speech.autoPlay || !currentCard) return;
+    if (lastAutoPlayedIdRef.current === currentCard.id) return;
+    lastAutoPlayedIdRef.current = currentCard.id;
+    let cancelled = false;
+    void playCollocationAudio(currentCard.expression, {
+      id: currentCard.id,
+      kind: "expr",
+      key: `expr:${currentCard.id}`,
+    }).then((res) => {
+      if (!cancelled && !res.ok && res.error) {
+        toast.warning("Không thể tự động phát âm", { description: res.error });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentCard?.id, currentCard?.expression, speech.autoPlay]);
+
+  useEffect(() => {
+    return () => stopSpeaking();
+  }, []);
+
   const progressPercent =
     activeDeck.length > 0 ? Math.round(((safeIndex + 1) / activeDeck.length) * 100) : 0;
 
@@ -243,18 +275,60 @@ export function FlashcardsPage() {
           </Select>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Switch
-            id="cloze-toggle"
-            checked={showCloze}
-            onCheckedChange={setShowCloze}
-          />
-          <Label
-            htmlFor="cloze-toggle"
-            className="cursor-pointer text-xs text-muted-foreground"
-          >
-            Hiện câu gợi ý điền khuyết
-          </Label>
+        <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+          <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
+            <span className="px-2 text-muted-foreground">Tốc độ</span>
+            <button
+              type="button"
+              onClick={() => setSpeechRate(0.8)}
+              className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                speech.rate === 0.8
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              0.8x
+            </button>
+            <button
+              type="button"
+              onClick={() => setSpeechRate(1.0)}
+              className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                speech.rate === 1.0
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              1.0x
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Switch
+              id="autoplay-toggle"
+              checked={speech.autoPlay}
+              onCheckedChange={setAutoPlayFlashcard}
+            />
+            <Label
+              htmlFor="autoplay-toggle"
+              className="cursor-pointer text-xs text-muted-foreground"
+            >
+              Tự phát khi sang thẻ mới
+            </Label>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Switch
+              id="cloze-toggle"
+              checked={showCloze}
+              onCheckedChange={setShowCloze}
+            />
+            <Label
+              htmlFor="cloze-toggle"
+              className="cursor-pointer text-xs text-muted-foreground"
+            >
+              Hiện câu gợi ý điền khuyết
+            </Label>
+          </div>
         </div>
       </section>
 
@@ -312,15 +386,14 @@ export function FlashcardsPage() {
                     className="flex items-center gap-1"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <Button
-                      size="icon"
-                      variant="ghost"
+                    <SpeakButton
+                      id={currentCard.id}
+                      kind="expr"
+                      text={currentCard.expression}
                       className="h-11 w-11"
-                      onClick={() => speakEnglish(currentCard.expression)}
-                      aria-label="Phát âm"
-                    >
-                      <Volume2 className="h-4 w-4" />
-                    </Button>
+                      ariaLabel="Phát âm cụm từ"
+                      stopPropagation
+                    />
                     <Button
                       size="icon"
                       variant="ghost"
@@ -371,14 +444,14 @@ export function FlashcardsPage() {
                     Mặt sau · Giải nghĩa chi tiết
                   </span>
                   <div onClick={(e) => e.stopPropagation()}>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="gap-1.5"
-                      onClick={() => speakEnglish(currentCard.example_sentence)}
-                    >
-                      <Volume2 className="h-4 w-4" /> Nghe ví dụ
-                    </Button>
+                    <SpeakButton
+                      id={currentCard.id}
+                      kind="ex"
+                      text={currentCard.example_sentence}
+                      label="Nghe ví dụ"
+                      ariaLabel="Nghe câu ví dụ"
+                      stopPropagation
+                    />
                   </div>
                 </div>
 

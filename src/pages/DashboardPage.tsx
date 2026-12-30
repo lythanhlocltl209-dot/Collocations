@@ -1,21 +1,26 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowRight,
   Bookmark,
+  Clock,
+  FileCheck2,
   Flame,
+  NotebookPen,
   Sparkles,
   Target,
   Trophy,
-  Volume2,
+  Zap,
 } from "lucide-react";
+import { SpeakButton } from "@/components/SpeakButton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/primitives";
 import { useLearning } from "@/context/LearningContext";
 import { TOPIC_LABELS } from "@/data/collocations";
-import { formatDateKey, getWeakCollocations, scoreOnTenScale } from "@/lib/srs";
-import { speakEnglish } from "@/lib/tts";
+import { loadErrorNotebookAsync } from "@/lib/exam-storage";
+import { loadSettings } from "@/lib/settings";
+import { formatDateKey, getWeakCollocations, isDueForReview, scoreOnTenScale } from "@/lib/srs";
 
 const WEEKDAY_LABELS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 
@@ -30,8 +35,26 @@ export function DashboardPage() {
     sessions,
   } = useLearning();
 
+  const [dueErrorCount, setDueErrorCount] = useState(0);
+  const sprintBest = useMemo(() => loadSettings().synonymSprintBest, []);
+
+  useEffect(() => {
+    void loadErrorNotebookAsync().then((list) => {
+      const now = Date.now();
+      setDueErrorCount(
+        list.filter((e) => !e.mastered && new Date(e.nextReviewAt).getTime() <= now)
+          .length,
+      );
+    });
+  }, []);
+
+  const dueFlashCount = useMemo(
+    () => collocations.filter((c) => isDueForReview(progressMap[c.id])).length,
+    [collocations, progressMap],
+  );
+
   const examScores = sessions
-    .filter((s) => s.mode === "exam_simulation")
+    .filter((s) => s.mode === "exam_simulation" || s.mode === "exam_2026")
     .map((s) => scoreOnTenScale(s.correct_answers, s.total_questions));
   const bestExamScore = examScores.length > 0 ? Math.max(...examScores) : null;
 
@@ -81,41 +104,109 @@ export function DashboardPage() {
           Xin chào, {profile.display_name || (user ? "bạn" : "Khách")}!
         </h1>
         <p className="mt-2 max-w-xl text-muted-foreground">
-          Mỗi ngày một ít collocation — điểm THPTQG sẽ tăng đều. Hôm nay mình học tiếp
-          nhé!
+          Ôn thi Tiếng Anh Tốt nghiệp THPT 2026 thuần chuẩn 40 câu / 50 phút cùng 305+
+          collocation B2–C1 mỗi ngày.
         </p>
         <div className="mt-5 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-          <Button asChild className="h-12 sm:h-9">
-            <Link to="/flashcards">Học flashcard</Link>
+          <Button asChild className="h-11 sm:h-9">
+            <Link to="/daily-mix">Bắt đầu Daily Mix 15p</Link>
           </Button>
-          <Button asChild variant="outline" className="h-12 sm:h-9">
-            <Link to="/practice">Luyện tập</Link>
+          <Button asChild variant="outline" className="h-11 sm:h-9">
+            <Link to="/exams">Kho đề THPT 2026</Link>
+          </Button>
+          <Button asChild variant="outline" className="h-11 sm:h-9">
+            <Link to="/flashcards">Học Flashcard</Link>
           </Button>
         </div>
       </section>
 
+      {/* Daily Mix 15m + Error Notebook + Synonym Sprint Quick Strip */}
+      <section className="grid gap-3 md:grid-cols-3">
+        <Link
+          to="/daily-mix"
+          className="academic-card flex items-center justify-between gap-3 border-primary/40 p-4 transition-all hover:border-primary"
+        >
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+              <Clock className="h-5 w-5" />
+            </span>
+            <div>
+              <p className="font-serif text-base font-bold text-foreground">
+                Daily Mix 15 phút
+              </p>
+              <p className="text-xs text-muted-foreground">
+                10 thẻ ({dueFlashCount} đến hạn) + 5 lỗi sai + 1 bài đọc
+              </p>
+            </div>
+          </div>
+          <ArrowRight className="h-4 w-4 shrink-0 text-primary" />
+        </Link>
+
+        <Link
+          to="/error-notebook"
+          className="academic-card flex items-center justify-between gap-3 p-4 transition-all hover:border-primary/50"
+        >
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blush text-blush-foreground">
+              <NotebookPen className="h-5 w-5" />
+            </span>
+            <div>
+              <p className="font-serif text-base font-bold text-foreground">
+                Sổ tay lỗi sai
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {dueErrorCount > 0
+                  ? `${dueErrorCount} câu đến hạn ôn (1–3–7 ngày)`
+                  : "Chưa có câu đến hạn hôm nay"}
+              </p>
+            </div>
+          </div>
+          <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+        </Link>
+
+        <Link
+          to="/synonym-sprint"
+          className="academic-card flex items-center justify-between gap-3 p-4 transition-all hover:border-primary/50"
+        >
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gold text-gold-foreground">
+              <Zap className="h-5 w-5" />
+            </span>
+            <div>
+              <p className="font-serif text-base font-bold text-foreground">
+                Synonym Sprint 60s
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Kỷ lục: {sprintBest} điểm · Tránh bẫy đồng nghĩa
+              </p>
+            </div>
+          </div>
+          <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+        </Link>
+      </section>
+
       <Link
-        to="/practice?mode=exam_simulation"
+        to="/exams"
         className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-4 rounded-2xl border border-primary/40 bg-card p-4 shadow-sm transition-colors hover:border-primary sm:p-5"
       >
-        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
-          <Trophy className="h-6 w-6" />
+        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-lavender text-primary">
+          <FileCheck2 className="h-6 w-6" />
         </span>
         <span className="min-w-0">
           <span className="block text-xs font-semibold uppercase tracking-wide text-primary">
-            Trọng tâm: kỳ thi THPTQG
+            Trọng tâm: Tốt nghiệp THPT 2026+
           </span>
           <span className="block font-serif text-lg font-bold text-foreground">
-            Làm đề thi thử 20 câu
+            Làm đề thi thử 40 câu / 50 phút
           </span>
           <span className="block text-sm text-muted-foreground">
-            15 phút · chấm thang điểm 10
+            4 phần chuẩn Bộ GD&ĐT (không có phát âm/trọng âm)
             {bestExamScore === null
               ? " · Chưa làm đề nào"
-              : ` · Điểm cao nhất: ${bestExamScore.toFixed(1)}`}
+              : ` · Điểm cao nhất: ${bestExamScore.toFixed(1)}/10`}
           </span>
         </span>
-        <ArrowRight className="h-5 w-5 shrink-0 text-primary" />
+        <Trophy className="h-5 w-5 shrink-0 text-primary" />
       </Link>
 
       <section className="grid gap-4 sm:grid-cols-3">
@@ -151,9 +242,7 @@ export function DashboardPage() {
           </p>
           <Progress
             className="mt-3"
-            value={
-              collocations.length ? (masteredCount / collocations.length) * 100 : 0
-            }
+            value={collocations.length ? (masteredCount / collocations.length) * 100 : 0}
           />
         </div>
       </section>
@@ -190,14 +279,12 @@ export function DashboardPage() {
                 </h2>
               </div>
               <div className="flex shrink-0 gap-1">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Phát âm"
-                  onClick={() => speakEnglish(featuredCollocation.expression)}
-                >
-                  <Volume2 className="h-4 w-4" />
-                </Button>
+                <SpeakButton
+                  id={featuredCollocation.id}
+                  kind="expr"
+                  text={featuredCollocation.expression}
+                  ariaLabel={`Phát âm ${featuredCollocation.expression}`}
+                />
                 <Button
                   variant="ghost"
                   size="icon"
@@ -224,9 +311,7 @@ export function DashboardPage() {
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <Badge variant="secondary">{featuredCollocation.difficulty}</Badge>
-              <Badge variant="outline">
-                {TOPIC_LABELS[featuredCollocation.topic]}
-              </Badge>
+              <Badge variant="outline">{TOPIC_LABELS[featuredCollocation.topic]}</Badge>
             </div>
           </div>
         )}

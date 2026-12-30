@@ -1,6 +1,14 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { BookOpen, Cloud, KeyRound, MailCheck } from "lucide-react";
+import {
+  confirmPasswordReset,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  updateProfile as updateFirebaseProfile,
+} from "firebase/auth";
+import { BookOpen, Cloud, CloudOff, KeyRound } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,69 +20,30 @@ import {
   TabsTrigger,
 } from "@/components/ui/primitives";
 import { useLearning } from "@/context/LearningContext";
-import { supabase } from "@/lib/supabase";
+import { auth, googleProvider, isFirebaseConfigured } from "@/lib/firebase";
 
-function LovableMark({ className }: { className?: string }) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 121 122"
-      fill="none"
-      className={className}
-      aria-hidden="true"
-    >
-      <defs>
-        <clipPath id="lovable_mask" clipPathUnits="userSpaceOnUse">
-          <path
-            clipRule="evenodd"
-            d="M36.0687 0C55.9888 0 72.1373 16.1551 72.1373 36.0835V49.7975H84.141C104.061 49.7975 120.21 65.9526 120.21 85.8809C120.21 105.809 104.061 121.964 84.141 121.964H0V36.0835C0 16.1551 16.1485 0 36.0687 0Z"
-          />
-        </clipPath>
-        <radialGradient
-          id="lovable_g0"
-          cx="0"
-          cy="0"
-          r="1"
-          gradientUnits="userSpaceOnUse"
-          gradientTransform="matrix(141.41 0 0 141.23 52.74 65.10)"
-        >
-          <stop offset="0" stopColor="#4B73FF" />
-          <stop offset="0.52" stopColor="#4B73FF" stopOpacity="0.62" />
-          <stop offset="1" stopColor="#4B73FF" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient
-          id="lovable_g1"
-          cx="0"
-          cy="0"
-          r="1"
-          gradientUnits="userSpaceOnUse"
-          gradientTransform="matrix(164.25 0 0 141.23 61.67 20.55)"
-        >
-          <stop offset="0" stopColor="#FF66F4" />
-          <stop offset="0.55" stopColor="#FF66F4" stopOpacity="0.55" />
-          <stop offset="1" stopColor="#FF66F4" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient
-          id="lovable_g2"
-          cx="0"
-          cy="0"
-          r="1"
-          gradientUnits="userSpaceOnUse"
-          gradientTransform="matrix(120 0 0 120 22 24)"
-        >
-          <stop offset="0" stopColor="#FF0105" />
-          <stop offset="0.6" stopColor="#FE7B02" stopOpacity="0.7" />
-          <stop offset="1" stopColor="#FE7B02" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-      <g clipPath="url(#lovable_mask)">
-        <rect width="121" height="122" fill="#4B73FF" />
-        <rect width="121" height="122" fill="url(#lovable_g0)" />
-        <rect width="121" height="122" fill="url(#lovable_g1)" />
-        <rect width="121" height="122" fill="url(#lovable_g2)" />
-      </g>
-    </svg>
-  );
+function friendlyFirebaseAuthError(err: any): string {
+  const code = String(err?.code ?? "");
+  switch (code) {
+    case "auth/invalid-email":
+      return "Địa chỉ email không hợp lệ.";
+    case "auth/user-not-found":
+    case "auth/wrong-password":
+    case "auth/invalid-credential":
+      return "Email hoặc mật khẩu chưa đúng. Vui lòng kiểm tra lại.";
+    case "auth/email-already-in-use":
+      return "Email này đã được đăng ký trước đó.";
+    case "auth/weak-password":
+      return "Mật khẩu quá yếu (tối thiểu 6 ký tự).";
+    case "auth/popup-closed-by-user":
+      return "Bạn đã đóng cửa sổ đăng nhập Google.";
+    case "auth/too-many-requests":
+      return "Quá nhiều lần thử. Vui lòng đợi ít phút rồi thử lại.";
+    case "auth/operation-not-allowed":
+      return "Phương thức đăng nhập này chưa được bật trong Firebase Console.";
+    default:
+      return err?.message || "Đăng nhập thất bại. Vui lòng thử lại.";
+  }
 }
 
 export function AuthPage() {
@@ -85,29 +54,27 @@ export function AuthPage() {
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [loading, setLoading] = useState(false);
-  const [signupSent, setSignupSent] = useState(false);
   const [resetSent, setResetSent] = useState(false);
 
   async function handleSignIn(e: React.FormEvent) {
     e.preventDefault();
+    if (!auth) {
+      toast.info(
+        "Chưa cấu hình Firebase. Bạn có thể học ngay ở Chế độ Khách (lưu cục bộ).",
+      );
+      return;
+    }
     if (!email.trim() || !password) {
       toast.error("Vui lòng nhập email và mật khẩu.");
       return;
     }
     setLoading(true);
     try {
-      const { error } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
-      });
-      if (error) {
-        toast.error(
-          error.message || "Đăng nhập thất bại. Vui lòng kiểm tra lại thông tin.",
-        );
-        return;
-      }
-      toast.success("Đăng nhập thành công! Đang đồng bộ tiến độ học.");
+      await signInWithEmailAndPassword(auth, email.trim(), password);
+      toast.success("Đăng nhập thành công! Đang đồng bộ tiến độ từ Firestore.");
       navigate("/");
+    } catch (err) {
+      toast.error(friendlyFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -115,31 +82,22 @@ export function AuthPage() {
 
   async function handleSignUp(e: React.FormEvent) {
     e.preventDefault();
+    if (!auth) return;
     if (!email.trim() || password.length < 6) {
       toast.error("Email hợp lệ và mật khẩu tối thiểu 6 ký tự là bắt buộc.");
       return;
     }
     setLoading(true);
     try {
-      const { data, error } = await supabase.auth.signUp({
-        email: email.trim(),
-        password,
-        options: {
-          emailRedirectTo: window.location.origin,
-          data: { display_name: displayName.trim() || email.split("@")[0] },
-        },
-      });
-      if (error) {
-        toast.error(error.message || "Không thể đăng ký tài khoản.");
-        return;
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      const name = displayName.trim() || email.split("@")[0];
+      if (name) {
+        await updateFirebaseProfile(cred.user, { displayName: name });
       }
-      if (data.session) {
-        toast.success("Đăng ký thành công!");
-        navigate("/");
-      } else {
-        setSignupSent(true);
-        toast.success("Đã gửi email xác nhận! Vui lòng kiểm tra hộp thư.");
-      }
+      toast.success("Tạo tài khoản thành công! Dữ liệu sẽ tự động đồng bộ lên Firebase.");
+      navigate("/");
+    } catch (err) {
+      toast.error(friendlyFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -147,45 +105,32 @@ export function AuthPage() {
 
   async function handleForgot(e: React.FormEvent) {
     e.preventDefault();
+    if (!auth) return;
     if (!email.trim()) {
       toast.error("Vui lòng nhập email tài khoản của bạn.");
       return;
     }
     setLoading(true);
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-        redirectTo: `${window.location.origin}/reset-password`,
-      });
-      if (error) {
-        toast.error(error.message || "Không thể gửi liên kết đặt lại mật khẩu.");
-        return;
-      }
+      await sendPasswordResetEmail(auth, email.trim());
       setResetSent(true);
       toast.success("Đã gửi liên kết đặt lại mật khẩu qua email.");
+    } catch (err) {
+      toast.error(friendlyFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
   }
 
-  async function handleOAuth(provider: "google" | "lovable") {
+  async function handleGoogleSignIn() {
+    if (!auth) return;
     setLoading(true);
     try {
-      if (provider === "google") {
-        const { error } = await supabase.auth.signInWithOAuth({
-          provider: "google",
-          options: { redirectTo: window.location.origin },
-        });
-        if (error) {
-          toast.error("Không thể đăng nhập bằng Google.");
-        }
-      } else {
-        // shortcut: Lovable OAuth popup relies on lovable.app /~oauth/initiate proxy, wire custom OAuth provider if self-hosting auth
-        toast.error("Không thể đăng nhập bằng Lovable.");
-      }
-    } catch {
-      toast.error(
-        `Không thể đăng nhập bằng ${provider === "google" ? "Google" : "Lovable"}.`,
-      );
+      await signInWithPopup(auth, googleProvider);
+      toast.success("Đăng nhập Google thành công! Đang đồng bộ tiến độ học.");
+      navigate("/");
+    } catch (err) {
+      toast.error(friendlyFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -202,29 +147,27 @@ export function AuthPage() {
             Collocation Master
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Đăng nhập để đồng bộ sổ tay từ vựng, lịch ôn Spaced Repetition và điểm thi
-            thử trên mọi thiết bị.
+            Đăng nhập bằng Google hoặc Email để đồng bộ tiến độ SRS, Kho đề JSON,
+            Sổ tay lỗi sai và nhật ký từ đã học lên Firebase Firestore.
           </p>
         </div>
 
-        {signupSent ? (
-          <div className="mt-6 rounded-2xl bg-mint/70 p-5 text-center">
-            <MailCheck className="mx-auto h-8 w-8 text-mint-foreground" />
-            <h2 className="mt-2 font-serif text-lg font-semibold text-mint-foreground">
-              Kiểm tra hộp thư để xác nhận
-            </h2>
-            <p className="mt-1 text-sm text-mint-foreground/90">
-              Chúng mình đã gửi liên kết kích hoạt đến <strong>{email}</strong>. Hãy
-              nhấn vào liên kết trong email rồi đăng nhập nhé!
-            </p>
-            <Button
-              className="mt-4 w-full"
-              onClick={() => {
-                setSignupSent(false);
-                setTab("signin");
-              }}
-            >
-              Quay lại đăng nhập
+        {!isFirebaseConfigured ? (
+          <div className="mt-6 space-y-4 rounded-2xl border border-border bg-muted/40 p-5 text-center">
+            <CloudOff className="mx-auto h-8 w-8 text-muted-foreground" />
+            <div>
+              <h2 className="font-serif text-lg font-semibold text-foreground">
+                Đang chạy Chế độ Khách (IndexedDB cục bộ)
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                Ứng dụng chưa gắn các biến môi trường{" "}
+                <code className="rounded bg-muted px-1 py-0.5">VITE_FIREBASE_*</code>.
+                Toàn bộ tiến độ Flashcard, SRS, Kho đề JSON 2026, Sổ tay lỗi sai và
+                nhật ký từ đã học vẫn được lưu an toàn ngay trên trình duyệt.
+              </p>
+            </div>
+            <Button asChild className="w-full">
+              <Link to="/">Tiếp tục học ngay</Link>
             </Button>
           </div>
         ) : (
@@ -234,7 +177,7 @@ export function AuthPage() {
                 type="button"
                 variant="outline"
                 disabled={loading}
-                onClick={() => void handleOAuth("google")}
+                onClick={() => void handleGoogleSignIn()}
                 className={`h-11 w-full justify-center gap-2.5 px-3 text-sm font-medium ${
                   theme === "dark"
                     ? "border-[#8E918F] bg-[#131314] text-[#E3E3E3] hover:bg-[#1E1F20]"
@@ -265,17 +208,6 @@ export function AuthPage() {
                   />
                 </svg>
                 Tiếp tục với Google
-              </Button>
-
-              <Button
-                type="button"
-                variant="outline"
-                disabled={loading}
-                onClick={() => void handleOAuth("lovable")}
-                className="h-11 w-full justify-center gap-2.5 text-sm font-medium"
-              >
-                <LovableMark className="h-[18px] w-[18px]" />
-                Tiếp tục với Lovable
               </Button>
             </div>
 
@@ -352,9 +284,7 @@ export function AuthPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="signup-pass">
-                      Mật khẩu (tối thiểu 6 ký tự)
-                    </Label>
+                    <Label htmlFor="signup-pass">Mật khẩu (tối thiểu 6 ký tự)</Label>
                     <Input
                       id="signup-pass"
                       type="password"
@@ -373,8 +303,8 @@ export function AuthPage() {
               <TabsContent value="forgot" className="mt-4">
                 {resetSent ? (
                   <div className="rounded-xl bg-lavender/70 p-4 text-center text-sm text-lavender-foreground">
-                    Liên kết đặt lại mật khẩu đã được gửi tới{" "}
-                    <strong>{email}</strong>. Hãy kiểm tra hộp thư nhé!
+                    Liên kết đặt lại mật khẩu đã được gửi tới <strong>{email}</strong>.
+                    Hãy kiểm tra hộp thư nhé!
                   </div>
                 ) : (
                   <form onSubmit={handleForgot} className="space-y-3.5">
@@ -404,18 +334,18 @@ export function AuthPage() {
                 )}
               </TabsContent>
             </Tabs>
+
+            <div className="mt-6 border-t border-border pt-4 text-center">
+              <p className="mb-2 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
+                <Cloud className="h-3.5 w-3.5 text-primary" />
+                Chưa muốn đăng ký? Bạn vẫn học đủ tính năng ngay trên trình duyệt.
+              </p>
+              <Button asChild variant="secondary" className="w-full">
+                <Link to="/">Tiếp tục học ở Chế độ Khách</Link>
+              </Button>
+            </div>
           </>
         )}
-
-        <div className="mt-6 border-t border-border pt-4 text-center">
-          <p className="mb-2 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
-            <Cloud className="h-3.5 w-3.5 text-primary" />
-            Chưa muốn đăng ký? Bạn vẫn học đủ tính năng ngay trên trình duyệt.
-          </p>
-          <Button asChild variant="secondary" className="w-full">
-            <Link to="/">Tiếp tục học ở Chế độ Khách</Link>
-          </Button>
-        </div>
       </div>
     </div>
   );
@@ -423,26 +353,19 @@ export function AuthPage() {
 
 export function ResetPasswordPage() {
   const navigate = useNavigate();
-  const [hasRecovery, setHasRecovery] = useState(false);
+  const params =
+    typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+  const oobCode = params?.get("oobCode") ?? "";
   const [newPass, setNewPass] = useState("");
   const [confirmPass, setConfirmPass] = useState("");
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    if (
-      typeof window !== "undefined" &&
-      window.location.hash.includes("type=recovery")
-    ) {
-      setHasRecovery(true);
-    }
-    const { data } = supabase.auth.onAuthStateChange((event) => {
-      if (event === "PASSWORD_RECOVERY") setHasRecovery(true);
-    });
-    return () => data.subscription.unsubscribe();
-  }, []);
-
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!auth || !oobCode) {
+      toast.error("Liên kết đặt lại mật khẩu không hợp lệ hoặc thiếu cấu hình Firebase.");
+      return;
+    }
     if (newPass.length < 6) {
       toast.error("Mật khẩu mới cần ít nhất 6 ký tự.");
       return;
@@ -453,13 +376,11 @@ export function ResetPasswordPage() {
     }
     setSaving(true);
     try {
-      const { error } = await supabase.auth.updateUser({ password: newPass });
-      if (error) {
-        toast.error(error.message || "Không thể cập nhật mật khẩu.");
-        return;
-      }
-      toast.success("Đặt lại mật khẩu thành công!");
-      navigate("/");
+      await confirmPasswordReset(auth, oobCode, newPass);
+      toast.success("Đặt lại mật khẩu thành công! Bạn có thể đăng nhập ngay.");
+      navigate("/auth");
+    } catch (err) {
+      toast.error(friendlyFirebaseAuthError(err));
     } finally {
       setSaving(false);
     }
@@ -475,7 +396,7 @@ export function ResetPasswordPage() {
           Đặt lại mật khẩu
         </h1>
 
-        {hasRecovery ? (
+        {oobCode && auth ? (
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="new-pass">Mật khẩu mới</Label>

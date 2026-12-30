@@ -1,8 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   Award,
   CircleCheck,
   Flame,
+  NotebookPen,
   Target,
   TrendingUp,
 } from "lucide-react";
@@ -21,10 +23,17 @@ import { Progress } from "@/components/ui/primitives";
 import { useLearning } from "@/context/LearningContext";
 import { DIFFICULTIES, TOPICS } from "@/data/collocations";
 import {
+  aggregateFourPartAccuracy,
+  loadAllSubmissionsListAsync,
+  loadErrorNotebookAsync,
+  type ErrorNotebookEntry,
+} from "@/lib/exam-storage";
+import {
   computeAchievements,
   formatDateKey,
   getAccuracyPercent,
 } from "@/lib/srs";
+import { EXAM_PART_META, type ExamPartType, type ExamSubmissionRecord } from "@/types/exam";
 
 const SESSION_MODE_LABELS: Record<string, string> = {
   multiple_choice: "Trắc nghiệm",
@@ -34,6 +43,9 @@ const SESSION_MODE_LABELS: Record<string, string> = {
   contextual_meaning: "Ngữ cảnh",
   error_identification: "Tìm lỗi sai",
   exam_simulation: "Thi thử THPTQG",
+  exam_2026: "Đề chuẩn THPT 2026",
+  daily_mix: "Daily Mix 15 phút",
+  synonym_sprint: "Synonym Sprint 60s",
   flashcards: "Flashcard",
   lesson: "Bài học lộ trình",
 };
@@ -42,6 +54,38 @@ export function AnalyticsPage() {
   const { collocations, progressMap, sessions, dailyActivity, profile } =
     useLearning();
   const [range, setRange] = useState<"7d" | "30d">("7d");
+  const [examSubs, setExamSubs] = useState<ExamSubmissionRecord[]>([]);
+  const [errorEntries, setErrorEntries] = useState<ErrorNotebookEntry[]>([]);
+
+  useEffect(() => {
+    void Promise.all([loadAllSubmissionsListAsync(), loadErrorNotebookAsync()]).then(
+      ([subs, errs]) => {
+        setExamSubs(subs);
+        setErrorEntries(errs);
+      },
+    );
+  }, []);
+
+  const fourPartStats = useMemo(() => {
+    const agg = aggregateFourPartAccuracy(examSubs);
+    const parts: ExamPartType[] = [
+      "cloze_short",
+      "arrangement",
+      "cloze_long",
+      "reading_comprehension",
+    ];
+    return parts.map((p) => {
+      const { correct, total } = agg[p];
+      return {
+        partType: p,
+        name: EXAM_PART_META[p].compactLabel,
+        fullTitle: EXAM_PART_META[p].shortTitle,
+        correct,
+        total,
+        accuracy: total > 0 ? Math.round((correct / total) * 100) : 0,
+      };
+    });
+  }, [examSubs]);
 
   const summary = useMemo(() => {
     const entries = Object.values(progressMap);
@@ -272,6 +316,139 @@ export function AnalyticsPage() {
           </ResponsiveContainer>
         </div>
       </section>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <section className="academic-card p-5 lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-serif text-lg font-bold">
+                Độ chính xác theo 4 dạng bài THPT 2026
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Tổng hợp từ {examSubs.length} lượt làm đề chuẩn THPT 2026 trong kho đề
+              </p>
+            </div>
+            <Button asChild size="sm" variant="outline">
+              <Link to="/exams">Luyện từng phần yếu</Link>
+            </Button>
+          </div>
+
+          <div className="mt-4 h-56 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={fourPartStats}>
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  stroke="var(--color-border)"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="name"
+                  tick={{ fontSize: 11, fill: "var(--color-muted-foreground)" }}
+                />
+                <YAxis
+                  domain={[0, 100]}
+                  tickFormatter={(v) => `${v}%`}
+                  tick={{ fontSize: 11, fill: "var(--color-muted-foreground)" }}
+                />
+                <Tooltip
+                  formatter={(value: number) => [`${value}%`, "Độ chính xác"]}
+                  contentStyle={{
+                    borderRadius: "12px",
+                    borderColor: "var(--color-border)",
+                    backgroundColor: "var(--color-card)",
+                  }}
+                />
+                <Bar
+                  dataKey="accuracy"
+                  name="Độ chính xác"
+                  fill="var(--color-primary)"
+                  radius={[6, 6, 0, 0]}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="mt-4 grid gap-2 sm:grid-cols-2">
+            {fourPartStats.map((part, idx) => (
+              <Link
+                key={part.partType}
+                to="/exams"
+                className="flex items-center justify-between rounded-xl border border-border/70 bg-muted/30 px-3 py-2 text-xs transition-colors hover:border-primary/40 hover:bg-lavender/30"
+              >
+                <div>
+                  <p className="font-semibold text-foreground">
+                    Phần {idx + 1}: {part.name}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {part.total > 0
+                      ? `Đúng ${part.correct}/${part.total} câu`
+                      : "Chưa có dữ liệu làm đề"}
+                  </p>
+                </div>
+                <Badge
+                  variant={
+                    part.total === 0
+                      ? "outline"
+                      : part.accuracy >= 80
+                        ? "default"
+                        : "secondary"
+                  }
+                >
+                  {part.total > 0 ? `${part.accuracy}%` : "—"}
+                </Badge>
+              </Link>
+            ))}
+          </div>
+        </section>
+
+        <section className="academic-card flex flex-col justify-between p-5">
+          <div>
+            <div className="flex items-center gap-2">
+              <NotebookPen className="h-5 w-5 text-primary" />
+              <h2 className="font-serif text-lg font-bold">Sổ tay lỗi sai</h2>
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Theo dõi chu kỳ ôn SRS 1 – 3 – 7 ngày cho các câu thi thử làm sai.
+            </p>
+            {(() => {
+              const now = Date.now();
+              const dueCount = errorEntries.filter(
+                (e) => !e.mastered && new Date(e.nextReviewAt).getTime() <= now,
+              ).length;
+              const masteredCount = errorEntries.filter((e) => e.mastered).length;
+              const pendingCount = errorEntries.length - masteredCount;
+              return (
+                <div className="mt-4 space-y-2.5">
+                  <div className="flex items-center justify-between rounded-xl bg-blush/50 px-3.5 py-2.5 text-xs">
+                    <span className="font-medium text-blush-foreground">
+                      Đến hạn ôn lại
+                    </span>
+                    <span className="font-serif text-lg font-bold text-blush-foreground">
+                      {dueCount}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl bg-muted/50 px-3.5 py-2.5 text-xs">
+                    <span className="font-medium text-foreground">Đang theo dõi</span>
+                    <span className="font-serif text-lg font-bold text-foreground">
+                      {pendingCount}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl bg-mint/50 px-3.5 py-2.5 text-xs">
+                    <span className="font-medium text-mint-foreground">Đã khắc phục</span>
+                    <span className="font-serif text-lg font-bold text-mint-foreground">
+                      {masteredCount}
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          <Button asChild className="mt-4 w-full" variant="secondary">
+            <Link to="/error-notebook">Mở Sổ tay lỗi sai</Link>
+          </Button>
+        </section>
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="academic-card p-5">

@@ -7,14 +7,39 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { User } from "@supabase/supabase-js";
+import { onAuthStateChanged, signOut as firebaseSignOut, type User } from "firebase/auth";
 import { toast } from "sonner";
 import {
   BUILTIN_COLLOCATIONS,
+  TOPICS,
   type Collocation,
   type Difficulty,
   type TopicId,
 } from "@/data/collocations";
+import {
+  idbDeleteCustomCollocation,
+  idbGetAllCustomCollocations,
+  idbPutCustomCollocation,
+  idbPutCustomCollocationsBulk,
+  idbPutError,
+  idbPutExam,
+  idbPutLearnedLog,
+  idbPutLearnedLogsBulk,
+  idbPutSubmission,
+  type LearnedSource,
+} from "@/lib/db";
+import { auth, isFirebaseConfigured } from "@/lib/firebase";
+import {
+  deleteCustomCollocationFromCloud,
+  fetchUserCloudBundle,
+  syncCustomCollocationsBulkToCloud,
+  syncCustomCollocationToCloud,
+  syncDailyActivityToCloud,
+  syncLearnedLogToCloud,
+  syncProfileToCloud,
+  syncProgressToCloud,
+  syncSessionToCloud,
+} from "@/lib/firestore-sync";
 import {
   applyFlashcardRating,
   applyPracticeAnswer,
@@ -28,9 +53,9 @@ import {
   type PracticeSession,
   type UserProfile,
 } from "@/lib/srs";
-import { supabase } from "@/lib/supabase";
+import type { ExamVocabItem } from "@/types/exam";
 
-const GUEST_STORAGE_KEY = "collocation_master_guest_v1";
+const GUEST_META_KEY = "collocation_master_guest_v1";
 const THEME_STORAGE_KEY = "collocation_master_theme";
 
 export const DEFAULT_PROFILE: UserProfile = {
@@ -41,48 +66,43 @@ export const DEFAULT_PROFILE: UserProfile = {
   last_study_date: null,
 };
 
-interface GuestStore {
+interface GuestMetaStore {
   profile: UserProfile;
-  customCollocations: Collocation[];
   progressMap: Record<string, CollocationProgress>;
   sessions: PracticeSession[];
   dailyActivity: Record<string, DailyActivity>;
 }
 
-function createEmptyGuestStore(): GuestStore {
+function createEmptyGuestMeta(): GuestMetaStore {
   return {
     profile: DEFAULT_PROFILE,
-    customCollocations: [],
     progressMap: {},
     sessions: [],
     dailyActivity: {},
   };
 }
 
-function loadGuestStore(): GuestStore {
-  if (typeof window === "undefined") return createEmptyGuestStore();
+function loadGuestMeta(): GuestMetaStore {
+  if (typeof window === "undefined") return createEmptyGuestMeta();
   try {
-    const raw = window.localStorage.getItem(GUEST_STORAGE_KEY);
-    if (!raw) return createEmptyGuestStore();
+    const raw = window.localStorage.getItem(GUEST_META_KEY);
+    if (!raw) return createEmptyGuestMeta();
     const parsed = JSON.parse(raw);
     return {
       profile: { ...DEFAULT_PROFILE, ...(parsed.profile ?? {}) },
-      customCollocations: Array.isArray(parsed.customCollocations)
-        ? parsed.customCollocations
-        : [],
       progressMap: parsed.progressMap ?? {},
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
       dailyActivity: parsed.dailyActivity ?? {},
     };
   } catch {
-    return createEmptyGuestStore();
+    return createEmptyGuestMeta();
   }
 }
 
-function saveGuestStore(store: GuestStore) {
+function saveGuestMeta(store: GuestMetaStore) {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(store));
+    window.localStorage.setItem(GUEST_META_KEY, JSON.stringify(store));
   } catch {}
 }
 
@@ -112,11 +132,13 @@ export interface RecordSessionInput {
 interface LearningContextValue {
   user: User | null;
   authReady: boolean;
+  isCloudEnabled: boolean;
   isLoadingCloud: boolean;
   theme: "light" | "dark";
   toggleTheme: () => void;
   profile: UserProfile;
   collocations: Collocation[];
+  customCollocations: Collocation[];
   progressMap: Record<string, CollocationProgress>;
   sessions: PracticeSession[];
   dailyActivity: Record<string, DailyActivity>;
@@ -127,8 +149,15 @@ interface LearningContextValue {
   recordPracticeSession: (session: RecordSessionInput) => Promise<void>;
   updateProfile: (patch: Partial<UserProfile>) => Promise<void>;
   addCollocation: (input: NewCollocationInput) => Promise<Collocation | null>;
+  bulkImportCollocations: (
+    items: NewCollocationInput[],
+    mode: "skip" | "overwrite",
+  ) => Promise<{ added: number; overwritten: number; skipped: number }>;
   updateCollocation: (id: string, input: NewCollocationInput) => Promise<boolean>;
   deleteCollocation: (id: string) => Promise<boolean>;
+  saveVocabToFlashcard: (
+    vocab: ExamVocabItem,
+  ) => Promise<{ ok: boolean; collocationId?: string }>;
   signOut: () => Promise<void>;
 }
 
@@ -161,171 +190,144 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const loadCloudData = useCallback(async (userId: string) => {
+  const hydrateGuest = useCallback(async () => {
+    const meta = loadGuestMeta();
+    setProfile(meta.profile);
+    setProgressMap(meta.progressMap);
+    setSessions(meta.sessions);
+    setDailyActivity(meta.dailyActivity);
+    const idbCustom = await idbGetAllCustomCollocations();
+    setCustomCollocations(idbCustom);
+  }, []);
+
+  const loadCloudData = useCallback(async (firebaseUser: User) => {
     setIsLoadingCloud(true);
     try {
-      const [profileRes, colRes, progRes, sessRes, actRes] = await Promise.all([
-        supabase.from("profiles").select("*").eq("id", userId).maybeSingle(),
-        supabase
-          .from("collocations")
-          .select("*")
-          .eq("user_id", userId)
-          .order("created_at", { ascending: false }),
-        supabase.from("user_collocation_progress").select("*").eq("user_id", userId),
-        supabase
-          .from("practice_sessions")
-          .select("*")
-          .eq("user_id", userId)
-          .order("completed_at", { ascending: false })
-          .limit(60),
-        supabase
-          .from("daily_activity")
-          .select("*")
-          .eq("user_id", userId)
-          .order("activity_date", { ascending: false })
-          .limit(45),
-      ]);
+      const bundle = await fetchUserCloudBundle(firebaseUser.uid);
+      if (!bundle) {
+        await hydrateGuest();
+        return;
+      }
 
-      if (profileRes.data) {
-        setProfile({
-          display_name: profileRes.data.display_name,
-          daily_goal: profileRes.data.daily_goal,
-          streak_count: profileRes.data.streak_count,
-          longest_streak: profileRes.data.longest_streak,
-          last_study_date: profileRes.data.last_study_date,
-        });
+      if (bundle.profile) {
+        setProfile({ ...DEFAULT_PROFILE, ...bundle.profile });
       } else {
-        setProfile(DEFAULT_PROFILE);
-      }
-
-      const custom: Collocation[] = (colRes.data ?? []).map((row: any) => ({
-        id: row.id,
-        user_id: row.user_id,
-        expression: row.expression,
-        vietnamese_meaning: row.vietnamese_meaning,
-        english_definition: row.english_definition,
-        example_sentence: row.example_sentence,
-        vietnamese_example: row.vietnamese_example,
-        example_blank: row.example_blank,
-        synonyms: row.synonyms ?? [],
-        commonly_confused: row.commonly_confused ?? [],
-        difficulty: row.difficulty,
-        topic: row.topic,
-        word_type: row.word_type,
-        level: row.level,
-        is_custom: true,
-      }));
-      setCustomCollocations(custom);
-
-      const pMap: Record<string, CollocationProgress> = {};
-      for (const row of progRes.data ?? []) {
-        pMap[row.collocation_id] = {
-          collocation_id: row.collocation_id,
-          bookmarked: row.bookmarked,
-          status: row.status,
-          leitner_box: row.leitner_box,
-          next_review_at: row.next_review_at,
-          correct_count: row.correct_count,
-          incorrect_count: row.incorrect_count,
-          last_reviewed_at: row.last_reviewed_at,
+        const localMeta = loadGuestMeta();
+        const seededProfile: UserProfile = {
+          ...DEFAULT_PROFILE,
+          ...localMeta.profile,
+          display_name:
+            firebaseUser.displayName ||
+            firebaseUser.email?.split("@")[0] ||
+            localMeta.profile.display_name ||
+            "Bạn học",
         };
+        setProfile(seededProfile);
+        void syncProfileToCloud(firebaseUser.uid, seededProfile);
       }
-      setProgressMap(pMap);
 
-      setSessions(
-        (sessRes.data ?? []).map((row: any) => ({
-          id: row.id,
-          mode: row.mode,
-          topic: row.topic,
-          total_questions: row.total_questions,
-          correct_answers: row.correct_answers,
-          score_percent: row.score_percent,
-          duration_seconds: row.duration_seconds,
-          completed_at: row.completed_at,
-        })),
-      );
-
-      const actMap: Record<string, DailyActivity> = {};
-      for (const row of actRes.data ?? []) {
-        actMap[row.activity_date] = {
-          activity_date: row.activity_date,
-          phrases_studied: row.phrases_studied,
-          quizzes_completed: row.quizzes_completed,
-          correct_count: row.correct_count,
-          total_attempts: row.total_attempts,
-        };
+      if (Object.keys(bundle.progressMap).length > 0) {
+        setProgressMap(bundle.progressMap);
       }
-      setDailyActivity(actMap);
+      if (bundle.sessions.length > 0) {
+        setSessions(bundle.sessions);
+      }
+      if (Object.keys(bundle.dailyActivity).length > 0) {
+        setDailyActivity(bundle.dailyActivity);
+      }
+
+      // Merge cloud custom collocations into IndexedDB so offline mode works seamlessly
+      if (bundle.customCollocations.length > 0) {
+        await idbPutCustomCollocationsBulk(bundle.customCollocations);
+        const merged = await idbGetAllCustomCollocations();
+        setCustomCollocations(merged);
+      } else {
+        const localCustom = await idbGetAllCustomCollocations();
+        setCustomCollocations(localCustom);
+      }
+
+      // Hydrate exams, submissions, errorNotebook, and learnedLog into IndexedDB
+      for (const ex of bundle.exams) {
+        await idbPutExam(ex);
+      }
+      for (const sub of bundle.submissions) {
+        await idbPutSubmission(sub);
+      }
+      for (const errEntry of bundle.errorNotebook) {
+        await idbPutError(errEntry);
+      }
+      if (bundle.learnedLog.length > 0) {
+        await idbPutLearnedLogsBulk(bundle.learnedLog);
+      }
     } catch {
       toast.error(
-        "Không thể tải dữ liệu đám mây lúc này. Đang hiển thị bộ từ vựng chuẩn.",
+        "Không thể tải dữ liệu đám mây lúc này. Đang dùng dữ liệu lưu cục bộ trên máy.",
       );
+      await hydrateGuest();
     } finally {
       setIsLoadingCloud(false);
     }
-  }, []);
-
-  const hydrateGuest = useCallback(() => {
-    const store = loadGuestStore();
-    setProfile(store.profile);
-    setCustomCollocations(store.customCollocations);
-    setProgressMap(store.progressMap);
-    setSessions(store.sessions);
-    setDailyActivity(store.dailyActivity);
-  }, []);
+  }, [hydrateGuest]);
 
   useEffect(() => {
     let active = true;
-    // Initialize guest store immediately so first paint has stored data without flash
-    hydrateGuest();
+    void hydrateGuest();
 
-    supabase.auth
-      .getUser()
-      .then(({ data }) => {
-        if (!active) return;
-        const nextUser = data?.user ?? null;
-        setUser(nextUser);
-        setAuthReady(true);
-        if (nextUser) void loadCloudData(nextUser.id);
-        else hydrateGuest();
-      })
-      .catch(() => {
-        if (!active) return;
-        setUser(null);
-        setAuthReady(true);
-        hydrateGuest();
-      });
+    if (!auth) {
+      setUser(null);
+      setAuthReady(true);
+      return;
+    }
 
-    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") {
-        return;
-      }
-      const nextUser = session?.user ?? null;
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      if (!active) return;
       setUser(nextUser);
-      if (nextUser) void loadCloudData(nextUser.id);
-      else hydrateGuest();
+      setAuthReady(true);
+      if (nextUser) {
+        void loadCloudData(nextUser);
+      } else {
+        void hydrateGuest();
+      }
     });
 
     return () => {
       active = false;
-      listener.subscription.unsubscribe();
+      unsubscribe();
     };
   }, [hydrateGuest, loadCloudData]);
 
+  // Keep lightweight guest metadata synced locally even as cache
   useEffect(() => {
     if (!authReady || user) return;
-    saveGuestStore({
+    saveGuestMeta({
       profile,
-      customCollocations,
       progressMap,
       sessions,
       dailyActivity,
     });
-  }, [authReady, user, profile, customCollocations, progressMap, sessions, dailyActivity]);
+  }, [authReady, user, profile, progressMap, sessions, dailyActivity]);
 
   const collocations = useMemo(
     () => [...customCollocations, ...BUILTIN_COLLOCATIONS],
     [customCollocations],
+  );
+
+  const recordLearnedVocab = useCallback(
+    async (collocationId: string, source: LearnedSource) => {
+      const learnedDate = formatDateKey();
+      const entry = {
+        id: `${collocationId}:${learnedDate}`,
+        collocationId,
+        learnedDate,
+        source,
+        timestamp: new Date().toISOString(),
+      };
+      await idbPutLearnedLog(entry);
+      if (user) {
+        void syncLearnedLogToCloud(user.uid, entry);
+      }
+    },
+    [user],
   );
 
   const bumpDailyActivity = useCallback(
@@ -361,20 +363,8 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       setProfile((prev) => ({ ...prev, ...streakPatch }));
 
       if (user) {
-        try {
-          await Promise.all([
-            supabase
-              .from("daily_activity")
-              .upsert(
-                { user_id: user.id, ...updated },
-                { onConflict: "user_id,activity_date" },
-              ),
-            supabase
-              .from("profiles")
-              .update({ ...streakPatch, updated_at: new Date().toISOString() })
-              .eq("id", user.id),
-          ]);
-        } catch {}
+        void syncDailyActivityToCloud(user.uid, updated);
+        void syncProfileToCloud(user.uid, streakPatch);
       }
     },
     [
@@ -393,23 +383,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         [nextProgress.collocation_id]: nextProgress,
       }));
       if (user) {
-        try {
-          await supabase.from("user_collocation_progress").upsert(
-            {
-              user_id: user.id,
-              collocation_id: nextProgress.collocation_id,
-              bookmarked: nextProgress.bookmarked,
-              status: nextProgress.status,
-              leitner_box: nextProgress.leitner_box,
-              next_review_at: nextProgress.next_review_at,
-              correct_count: nextProgress.correct_count,
-              incorrect_count: nextProgress.incorrect_count,
-              last_reviewed_at: nextProgress.last_reviewed_at,
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: "user_id,collocation_id" },
-          );
-        } catch {}
+        void syncProgressToCloud(user.uid, nextProgress);
       }
     },
     [user],
@@ -443,7 +417,10 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         last_reviewed_at: nowIso,
       };
       await persistProgress(next);
-      if (status !== "unlearned") await bumpDailyActivity({ phrases: 1 });
+      if (status !== "unlearned") {
+        await bumpDailyActivity({ phrases: 1 });
+        void recordLearnedVocab(collocationId, "vocabulary");
+      }
       toast.success(
         status === "mastered"
           ? "Tuyệt vời! Đã đánh dấu thành thạo cụm từ."
@@ -452,20 +429,21 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             : "Đã đặt lại trạng thái chưa học.",
       );
     },
-    [progressMap, bumpDailyActivity, persistProgress],
+    [progressMap, bumpDailyActivity, persistProgress, recordLearnedVocab],
   );
 
   const recordFlashcardRating = useCallback(
     async (collocationId: string, rating: FlashcardRating) => {
       const next = applyFlashcardRating(progressMap[collocationId], collocationId, rating);
       await persistProgress(next);
+      void recordLearnedVocab(collocationId, "flashcard");
       await bumpDailyActivity({
         phrases: 1,
         correct: rating === "easy" ? 1 : 0,
         attempts: 1,
       });
     },
-    [progressMap, bumpDailyActivity, persistProgress],
+    [progressMap, bumpDailyActivity, persistProgress, recordLearnedVocab],
   );
 
   const recordPracticeAnswer = useCallback(
@@ -476,13 +454,14 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         isCorrect,
       );
       await persistProgress(next);
+      void recordLearnedVocab(collocationId, "practice");
       await bumpDailyActivity({
         phrases: 1,
         correct: isCorrect ? 1 : 0,
         attempts: 1,
       });
     },
-    [progressMap, bumpDailyActivity, persistProgress],
+    [progressMap, bumpDailyActivity, persistProgress, recordLearnedVocab],
   );
 
   const recordPracticeSession = useCallback(
@@ -504,18 +483,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       setSessions((prev) => [session, ...prev].slice(0, 60));
       await bumpDailyActivity({ quizzes: 1 });
       if (user) {
-        try {
-          await supabase.from("practice_sessions").insert({
-            user_id: user.id,
-            mode: session.mode,
-            topic: session.topic,
-            total_questions: session.total_questions,
-            correct_answers: session.correct_answers,
-            score_percent: session.score_percent,
-            duration_seconds: session.duration_seconds,
-            completed_at: session.completed_at,
-          });
-        } catch {}
+        void syncSessionToCloud(user.uid, session);
       }
     },
     [bumpDailyActivity, user],
@@ -525,14 +493,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     async (patch: Partial<UserProfile>) => {
       setProfile((prev) => ({ ...prev, ...patch }));
       if (user) {
-        const { error } = await supabase
-          .from("profiles")
-          .update({ ...patch, updated_at: new Date().toISOString() })
-          .eq("id", user.id);
-        if (error) {
-          toast.error("Không thể cập nhật hồ sơ lên đám mây.");
-          return;
-        }
+        void syncProfileToCloud(user.uid, patch);
       }
       toast.success("Đã lưu thay đổi mục tiêu học tập.");
     },
@@ -543,96 +504,201 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     async (input: NewCollocationInput) => {
       const item: Collocation = {
         id: `custom-${crypto.randomUUID().slice(0, 8)}`,
-        user_id: user?.id ?? null,
+        user_id: user?.uid ?? null,
         ...input,
         is_custom: true,
       };
-      if (user) {
-        const { error } = await supabase.from("collocations").insert({
-          id: item.id,
-          user_id: user.id,
-          expression: item.expression,
-          vietnamese_meaning: item.vietnamese_meaning,
-          english_definition: item.english_definition,
-          example_sentence: item.example_sentence,
-          vietnamese_example: item.vietnamese_example,
-          example_blank: item.example_blank,
-          synonyms: item.synonyms,
-          commonly_confused: item.commonly_confused,
-          difficulty: item.difficulty,
-          topic: item.topic,
-          word_type: item.word_type,
-          level: item.level,
-        });
-        if (error) {
-          toast.error("Không thể thêm cụm từ vào đám mây.");
-          return null;
-        }
-      }
+      await idbPutCustomCollocation(item);
       setCustomCollocations((prev) => [item, ...prev]);
+      void recordLearnedVocab(item.id, "vocabulary");
+      if (user) {
+        void syncCustomCollocationToCloud(user.uid, item);
+      }
       toast.success(`Đã thêm cụm từ "${item.expression}"`);
       return item;
     },
-    [user],
+    [user, recordLearnedVocab],
+  );
+
+  const bulkImportCollocations = useCallback(
+    async (items: NewCollocationInput[], mode: "skip" | "overwrite") => {
+      const builtinSet = new Set(
+        BUILTIN_COLLOCATIONS.map((c) => c.expression.trim().toLowerCase()),
+      );
+      const customByExpr = new Map(
+        customCollocations.map((c) => [c.expression.trim().toLowerCase(), c]),
+      );
+
+      let added = 0;
+      let overwritten = 0;
+      let skipped = 0;
+      const toPersist: Collocation[] = [];
+      const nextMap = new Map(customCollocations.map((c) => [c.id, c]));
+
+      for (const raw of items) {
+        const key = raw.expression.trim().toLowerCase();
+        if (!key) continue;
+
+        if (builtinSet.has(key)) {
+          skipped += 1;
+          continue;
+        }
+
+        const existing = customByExpr.get(key);
+        if (existing) {
+          if (mode === "skip") {
+            skipped += 1;
+            continue;
+          }
+          const updated: Collocation = {
+            ...existing,
+            ...raw,
+            id: existing.id,
+            user_id: user?.uid ?? existing.user_id ?? null,
+            is_custom: true,
+          };
+          nextMap.set(updated.id, updated);
+          toPersist.push(updated);
+          overwritten += 1;
+        } else {
+          const created: Collocation = {
+            id: `custom-${crypto.randomUUID().slice(0, 8)}`,
+            user_id: user?.uid ?? null,
+            ...raw,
+            is_custom: true,
+          };
+          nextMap.set(created.id, created);
+          customByExpr.set(key, created);
+          toPersist.push(created);
+          added += 1;
+        }
+      }
+
+      if (toPersist.length > 0) {
+        await idbPutCustomCollocationsBulk(toPersist);
+        setCustomCollocations(Array.from(nextMap.values()));
+        for (const item of toPersist) {
+          void recordLearnedVocab(item.id, "vocabulary");
+        }
+        if (user) {
+          void syncCustomCollocationsBulkToCloud(user.uid, toPersist);
+        }
+      }
+
+      return { added, overwritten, skipped };
+    },
+    [customCollocations, recordLearnedVocab, user],
   );
 
   const updateCollocation = useCallback(
     async (id: string, input: NewCollocationInput) => {
+      const existing = customCollocations.find((c) => c.id === id);
+      if (!existing) return false;
+      const updated: Collocation = { ...existing, ...input };
+      await idbPutCustomCollocation(updated);
+      setCustomCollocations((prev) => prev.map((c) => (c.id === id ? updated : c)));
       if (user) {
-        const { error } = await supabase
-          .from("collocations")
-          .update({ ...input, updated_at: new Date().toISOString() })
-          .eq("id", id)
-          .eq("user_id", user.id);
-        if (error) {
-          toast.error("Không thể cập nhật cụm từ.");
-          return false;
-        }
+        void syncCustomCollocationToCloud(user.uid, updated);
       }
-      setCustomCollocations((prev) =>
-        prev.map((c) => (c.id === id ? { ...c, ...input } : c)),
-      );
       toast.success("Đã cập nhật cụm từ thành công.");
       return true;
     },
-    [user],
+    [customCollocations, user],
   );
 
   const deleteCollocation = useCallback(
     async (id: string) => {
-      if (user) {
-        const { error } = await supabase
-          .from("collocations")
-          .delete()
-          .eq("id", id)
-          .eq("user_id", user.id);
-        if (error) {
-          toast.error("Không thể xóa cụm từ.");
-          return false;
-        }
-      }
+      await idbDeleteCustomCollocation(id);
       setCustomCollocations((prev) => prev.filter((c) => c.id !== id));
+      if (user) {
+        void deleteCustomCollocationFromCloud(user.uid, id);
+      }
       toast.success("Đã xóa cụm từ khỏi sổ tay cá nhân.");
       return true;
     },
     [user],
   );
 
+  const saveVocabToFlashcard = useCallback(
+    async (vocab: ExamVocabItem) => {
+      const expr = vocab.expression.trim();
+      if (!expr) return { ok: false };
+
+      const existing = collocations.find(
+        (c) => c.expression.trim().toLowerCase() === expr.toLowerCase(),
+      );
+
+      let targetId = existing?.id;
+      if (!targetId) {
+        const matchedTopic =
+          TOPICS.find((t) => t.id.toLowerCase() === (vocab.topic ?? "").toLowerCase())
+            ?.id ?? "Advanced vocabulary";
+        const example =
+          vocab.example_sentence?.trim() ||
+          `Students frequently encounter "${expr}" in THPT 2026 reading passages.`;
+        const escaped = expr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const blank = new RegExp(escaped, "i").test(example)
+          ? example.replace(new RegExp(escaped, "i"), "_____")
+          : `${example} (_____)`;
+
+        const created = await addCollocation({
+          expression: expr,
+          vietnamese_meaning:
+            vocab.vietnamese_meaning.trim() || "Cụm từ học thuật THPT 2026",
+          english_definition:
+            vocab.english_definition?.trim() || "Academic expression from THPT 2026 exam",
+          example_sentence: example,
+          vietnamese_example:
+            vocab.vietnamese_example?.trim() || vocab.vietnamese_meaning.trim(),
+          example_blank: blank,
+          synonyms: [],
+          commonly_confused: [],
+          difficulty: vocab.difficulty ?? "B2+",
+          topic: matchedTopic,
+          word_type: "Exam Collocation",
+          level: vocab.difficulty === "C1+" ? 5 : vocab.difficulty === "C1" ? 3 : 2,
+        });
+        if (!created) return { ok: false };
+        targetId = created.id;
+      }
+
+      const prev = progressMap[targetId] ?? createInitialProgress(targetId);
+      const nowIso = new Date().toISOString();
+      await persistProgress({
+        ...prev,
+        bookmarked: true,
+        status: "learning",
+        leitner_box: 1,
+        next_review_at: nowIso,
+        last_reviewed_at: nowIso,
+      });
+      void recordLearnedVocab(targetId, "exam_save");
+
+      if (existing) {
+        toast.success(`Đã đẩy "${expr}" vào hàng đợi ôn tập Flashcard (SRS)!`);
+      }
+      return { ok: true, collocationId: targetId };
+    },
+    [addCollocation, collocations, persistProgress, progressMap, recordLearnedVocab],
+  );
+
   const signOut = useCallback(async () => {
     try {
-      await supabase.auth.signOut();
+      if (auth) await firebaseSignOut(auth);
     } catch {}
-    toast.success("Đã đăng xuất. Bạn đang dùng Chế độ Khách.");
+    toast.success("Đã đăng xuất. Bạn đang dùng Chế độ Khách (lưu cục bộ).");
   }, []);
 
   const value: LearningContextValue = {
     user,
     authReady,
+    isCloudEnabled: isFirebaseConfigured,
     isLoadingCloud,
     theme,
     toggleTheme,
     profile,
     collocations,
+    customCollocations,
     progressMap,
     sessions,
     dailyActivity,
@@ -643,8 +709,10 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     recordPracticeSession,
     updateProfile,
     addCollocation,
+    bulkImportCollocations,
     updateCollocation,
     deleteCollocation,
+    saveVocabToFlashcard,
     signOut,
   };
 

@@ -363,3 +363,58 @@ export function checkViToEnAnswer(input: string, expected: string): boolean {
     .trim();
   return stripped.length > 3 && got === stripped;
 }
+
+export interface SynonymSprintQuestion {
+  id: string;
+  collocation: Collocation;
+  prompt: string;
+  options: string[];
+  correctAnswer: string;
+  explanationVi: string;
+}
+
+export function buildSynonymSprintQuestions(
+  pool: Collocation[],
+  count = 40,
+): SynonymSprintQuestion[] {
+  const candidates = pool.filter((c) => c.synonyms.length > 0);
+  return shuffleArray(candidates)
+    .slice(0, Math.min(count, candidates.length))
+    .map((item, idx) => {
+      const targetSyn = item.synonyms[0];
+      const otherSyns = shuffleArray(
+        candidates
+          .filter((c) => c.id !== item.id && c.synonyms.length > 0)
+          .map((c) => c.synonyms[0]),
+      ).filter((s) => s.toLowerCase() !== targetSyn.toLowerCase());
+
+      // Mix commonly_confused traps right into the choices for high-speed discrimination
+      const traps = shuffleArray([
+        ...item.commonly_confused.filter(
+          (t) => t.toLowerCase() !== targetSyn.toLowerCase(),
+        ),
+        ...otherSyns,
+      ]);
+
+      const uniqueDistractors: string[] = [];
+      for (const t of traps) {
+        if (uniqueDistractors.length >= 3) break;
+        if (
+          !uniqueDistractors.some((d) => d.toLowerCase() === t.toLowerCase()) &&
+          t.toLowerCase() !== targetSyn.toLowerCase()
+        ) {
+          uniqueDistractors.push(t);
+        }
+      }
+
+      return {
+        id: `sprint-${item.id}-${idx}`,
+        collocation: item,
+        prompt: item.expression,
+        options: shuffleArray([targetSyn, ...uniqueDistractors]),
+        correctAnswer: targetSyn,
+        explanationVi: `"${item.expression}" (${item.vietnamese_meaning}) ≈ "${targetSyn}".`,
+      };
+    });
+}
+

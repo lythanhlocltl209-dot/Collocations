@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   ArrowRight,
   BookOpenCheck,
   CircleCheck,
   CircleX,
   Clock,
+  FileCheck2,
   FileQuestion,
   Flag,
   Languages,
@@ -15,6 +16,7 @@ import {
   Sparkles,
   TriangleAlert,
   Trophy,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -822,6 +824,48 @@ export function PracticePage() {
             {focusWeak ? "Đang ưu tiên Từ yếu" : "Ưu tiên Từ yếu"}
           </Button>
         </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Link
+          to="/synonym-sprint"
+          className="academic-card flex items-center justify-between gap-3 p-3.5 transition-colors hover:border-primary/50 hover:bg-lavender/25"
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gold/60 text-gold-foreground">
+              <Zap className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-foreground">
+                Synonym Sprint 60 giây
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Phản xạ nhanh từ đồng nghĩa & né bẫy nhầm lẫn · Streak x3
+              </p>
+            </div>
+          </div>
+          <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+        </Link>
+
+        <Link
+          to="/exams"
+          className="academic-card flex items-center justify-between gap-3 p-3.5 transition-colors hover:border-primary/50 hover:bg-lavender/25"
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-lavender text-primary">
+              <FileCheck2 className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-foreground">
+                Luyện chuyên biệt 4 dạng bài THPT 2026
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Điền ngắn 12 câu · Sắp xếp 5 câu · Điền mệnh đề 5 câu · Đọc hiểu 8/10 câu
+              </p>
+            </div>
+          </div>
+          <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+        </Link>
       </div>
 
       <div className="no-scrollbar -mx-4 flex snap-x gap-2.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 lg:grid-cols-4 xl:grid-cols-7">

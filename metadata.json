@@ -1,0 +1,8 @@
+{
+  "name": "Collocation Master",
+  "description": "Ứng dụng học 305+ Collocation B2-C1, luyện đề thi thử Tiếng Anh tốt nghiệp THPT 2026 40 câu/50 phút, AI Studio tạo đề và SRS Leitner.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

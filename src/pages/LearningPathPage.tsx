@@ -5,7 +5,6 @@ import {
   CircleCheck,
   GraduationCap,
   Play,
-  Volume2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,7 +24,7 @@ import {
   buildMultipleChoiceQuestions,
   type PracticeQuestion,
 } from "@/lib/practice-engine";
-import { speakEnglish } from "@/lib/tts";
+import { SpeakButton } from "@/components/SpeakButton";
 
 interface LessonGroup {
   id: string;
@@ -297,15 +296,13 @@ export function LearningPathPage() {
                             </p>
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
-                            <Button
-                              size="icon"
-                              variant="ghost"
+                            <SpeakButton
+                              id={item.id}
+                              kind="expr"
+                              text={item.expression}
                               className="h-8 w-8"
-                              onClick={() => speakEnglish(item.expression)}
-                              aria-label="Phát âm"
-                            >
-                              <Volume2 className="h-4 w-4" />
-                            </Button>
+                              ariaLabel={`Phát âm ${item.expression}`}
+                            />
                             <Button
                               size="sm"
                               variant={mastered ? "secondary" : "outline"}

@@ -7,7 +7,6 @@ import {
   Layers,
   Sparkles,
   Target,
-  Volume2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,7 +24,7 @@ import {
   getWeakCollocations,
   isDueForReview,
 } from "@/lib/srs";
-import { speakEnglish } from "@/lib/tts";
+import { SpeakButton } from "@/components/SpeakButton";
 
 export function ReviewPage() {
   const { collocations, progressMap, setMasteryStatus } = useLearning();
@@ -209,14 +208,12 @@ export function ReviewPage() {
                         {item.vietnamese_meaning}
                       </p>
                     </div>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => speakEnglish(item.expression)}
-                      aria-label="Phát âm"
-                    >
-                      <Volume2 className="h-4 w-4" />
-                    </Button>
+                    <SpeakButton
+                      id={item.id}
+                      kind="expr"
+                      text={item.expression}
+                      ariaLabel={`Phát âm ${item.expression}`}
+                    />
                   </div>
                   <p className="mt-2 text-xs text-muted-foreground">
                     "{item.example_sentence}"

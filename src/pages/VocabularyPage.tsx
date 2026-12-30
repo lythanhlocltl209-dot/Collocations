@@ -5,15 +5,20 @@ import {
   ChevronDown,
   ChevronUp,
   CircleCheck,
+  Copy,
+  Download,
+  FileJson,
   LayoutGrid,
   List,
+  Loader2,
   Pencil,
   Plus,
   Search,
   Sparkles,
   Trash2,
-  Volume2,
+  Upload,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
@@ -57,8 +62,19 @@ import {
   type Difficulty,
   type TopicId,
 } from "@/data/collocations";
+import { SAMPLE_EXAM_2026 } from "@/data/sample-exam-2026";
+import { fillMissingCollocationsWithAi } from "@/lib/ai-service";
+import { loadUserExamsAsync } from "@/lib/exam-storage";
+import {
+  COLLOCATIONS_JSON_SCHEMA_TEXT,
+  SAMPLE_COLLOCATIONS_JSON_TEMPLATE,
+  downloadJsonFile,
+  exportFullBackupJson,
+  validateCollocationsJsonText,
+  type ImportedCollocationDraft,
+} from "@/lib/json-validators";
 import type { CollocationProgress } from "@/lib/srs";
-import { speakEnglish } from "@/lib/tts";
+import { SpeakButton } from "@/components/SpeakButton";
 
 const DIFFICULTY_BADGE_CLASSES: Record<Difficulty, string> = {
   B2: "bg-mint text-mint-foreground border-transparent",
@@ -124,17 +140,13 @@ function CollocationCard({
           </div>
 
           <div className="flex items-center gap-1">
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
+            <SpeakButton
+              id={item.id}
+              kind="expr"
+              text={item.expression}
               className="h-8 w-8 rounded-full text-muted-foreground hover:bg-lavender hover:text-primary"
-              onClick={() => speakEnglish(item.expression)}
-              aria-label={`Nghe phát âm ${item.expression}`}
-              title="Nghe phát âm"
-            >
-              <Volume2 className="h-4 w-4" />
-            </Button>
+              ariaLabel={`Nghe phát âm ${item.expression}`}
+            />
             <Button
               type="button"
               size="icon"
@@ -204,14 +216,13 @@ function CollocationCard({
                 <p className="font-medium text-foreground">
                   "{item.example_sentence}"
                 </p>
-                <button
-                  type="button"
-                  onClick={() => speakEnglish(item.example_sentence)}
-                  className="shrink-0 rounded-full p-1 text-muted-foreground hover:bg-lavender hover:text-primary"
-                  aria-label="Nghe câu ví dụ"
-                >
-                  <Volume2 className="h-3.5 w-3.5" />
-                </button>
+                <SpeakButton
+                  id={item.id}
+                  kind="ex"
+                  text={item.example_sentence}
+                  size="xs"
+                  ariaLabel="Nghe câu ví dụ"
+                />
               </div>
               <p className="mt-1 text-muted-foreground">
                 {item.vietnamese_example}
@@ -315,44 +326,38 @@ function CustomCollocationDialog({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
-  const { user } = useLearning();
-
   async function handleAiSuggest() {
     const expr = expression.trim();
     if (expr.length < 2) {
       setErrorMsg("Bạn gõ cụm từ tiếng Anh trước, rồi bấm để AI viết giúp nhé.");
       return;
     }
-    if (!user) {
-      setErrorMsg("Bạn cần đăng nhập để dùng AI viết câu ví dụ.");
-      return;
-    }
     setErrorMsg(null);
     setAiLoading(true);
     try {
-      // shortcut: server AI autofill requires a backend /_serverFn/ai-collocation handler, add API route when deploying with an LLM key
-      const res = await fetch("/_serverFn/ai-collocation", {
+      const res = await fetch("/api/ai", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ data: { expression: expr } }),
+        body: JSON.stringify({ action: "suggest_collocation", expression: expr }),
       });
-      if (!res.ok) throw new Error("AI endpoint unavailable");
       const data = await res.json();
-      if (!data?.ok) {
+      if (!res.ok || !data?.ok || !data?.suggestion) {
         setErrorMsg(data?.error || "Không gọi được AI lúc này. Bạn thử lại sau nhé.");
         return;
       }
       const s = data.suggestion;
-      setVietnameseMeaning(s.vietnamese_meaning);
-      setEnglishDefinition(s.english_definition);
-      setExampleSentence(s.example_sentence);
-      setVietnameseExample(s.vietnamese_example);
-      setExampleBlank(s.example_blank);
-      setSynonymsText(s.synonyms.join(", "));
-      setConfusedText(s.commonly_confused.join(", "));
-      setDifficulty(s.difficulty);
-      setTopic(s.topic);
-      setWordType(s.word_type);
+      setVietnameseMeaning(s.vietnamese_meaning ?? "");
+      setEnglishDefinition(s.english_definition ?? "");
+      setExampleSentence(s.example_sentence ?? "");
+      setVietnameseExample(s.vietnamese_example ?? "");
+      setExampleBlank(s.example_blank ?? "");
+      setSynonymsText(Array.isArray(s.synonyms) ? s.synonyms.join(", ") : "");
+      setConfusedText(
+        Array.isArray(s.commonly_confused) ? s.commonly_confused.join(", ") : "",
+      );
+      if (DIFFICULTIES.includes(s.difficulty)) setDifficulty(s.difficulty);
+      if (TOPICS.some((t) => t.id === s.topic)) setTopic(s.topic as TopicId);
+      if (s.word_type) setWordType(s.word_type);
     } catch {
       setErrorMsg("Không gọi được AI lúc này. Bạn thử lại sau nhé.");
     } finally {
@@ -646,14 +651,337 @@ function CustomCollocationDialog({
   );
 }
 
+function VocabJsonImportDialog({
+  open,
+  onOpenChange,
+  existingExpressions,
+  onImport,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  existingExpressions: Set<string>;
+  onImport: (
+    items: NewCollocationInput[],
+    mode: "skip" | "overwrite",
+  ) => Promise<{ added: number; overwritten: number; skipped: number }>;
+}) {
+  const [rawText, setRawText] = useState("");
+  const [errors, setErrors] = useState<string[]>([]);
+  const [parsedItems, setParsedItems] = useState<ImportedCollocationDraft[] | null>(
+    null,
+  );
+  const [missingCount, setMissingCount] = useState(0);
+  const [duplicateMode, setDuplicateMode] = useState<"skip" | "overwrite">("skip");
+  const [aiFilling, setAiFilling] = useState(false);
+  const [importing, setImporting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setRawText("");
+    setErrors([]);
+    setParsedItems(null);
+    setMissingCount(0);
+    setDuplicateMode("skip");
+  }, [open]);
+
+  function handleValidate(text: string) {
+    const res = validateCollocationsJsonText(text);
+    if (!res.ok || !res.data) {
+      setParsedItems(null);
+      setErrors(res.errors);
+      setMissingCount(0);
+      return;
+    }
+    setErrors([]);
+    setParsedItems(res.data);
+    setMissingCount(res.summary?.missingMeaningOrExample ?? 0);
+  }
+
+  async function handleFileChange(file: File | null) {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".json")) {
+      setErrors(["Chỉ hỗ trợ tệp định dạng .json."]);
+      setParsedItems(null);
+      return;
+    }
+    const text = await file.text();
+    setRawText(text);
+    handleValidate(text);
+  }
+
+  async function handleAiFill() {
+    if (!parsedItems) return;
+    setAiFilling(true);
+    try {
+      const { items, updatedCount } = await fillMissingCollocationsWithAi(parsedItems);
+      setParsedItems(items);
+      const remaining = items.filter(
+        (it) =>
+          !it.vietnamese_meaning.trim() ||
+          !it.english_definition.trim() ||
+          !it.example_sentence.trim(),
+      ).length;
+      setMissingCount(remaining);
+      if (updatedCount > 0) {
+        toast.success(`AI đã điền bù ${updatedCount} cụm từ còn thiếu thông tin.`);
+      } else {
+        toast.info("Tất cả cụm từ đã có đầy đủ nghĩa và ví dụ.");
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "Không thể gọi AI điền bù lúc này.");
+    } finally {
+      setAiFilling(false);
+    }
+  }
+
+  async function handleConfirmImport() {
+    if (!parsedItems || parsedItems.length === 0) return;
+    setImporting(true);
+    try {
+      const normalized: NewCollocationInput[] = parsedItems.map((it) => ({
+        ...it,
+        vietnamese_meaning: it.vietnamese_meaning || it.expression,
+        english_definition: it.english_definition || it.vietnamese_meaning || it.expression,
+        example_sentence: it.example_sentence || `We often use "${it.expression}" in academic writing.`,
+        vietnamese_example: it.vietnamese_example || it.vietnamese_meaning || it.expression,
+        example_blank: it.example_blank || `We often use "_____" in academic writing.`,
+      }));
+      const res = await onImport(normalized, duplicateMode);
+      toast.success(
+        `Nhập hoàn tất: +${res.added} mới, ${res.overwritten} ghi đè, ${res.skipped} bỏ qua.`,
+      );
+      onOpenChange(false);
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  const duplicateCount = useMemo(() => {
+    if (!parsedItems) return 0;
+    return parsedItems.filter((it) =>
+      existingExpressions.has(it.expression.trim().toLowerCase()),
+    ).length;
+  }, [existingExpressions, parsedItems]);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 font-serif text-xl">
+            <FileJson className="h-5 w-5 text-primary" />
+            Nhập Collocation bằng JSON
+          </DialogTitle>
+          <DialogDescription>
+            Hỗ trợ kéo-thả tệp .json hoặc dán trực tiếp. Hệ thống tự lọc trùng với 305
+            cụm gốc và từ đã lưu.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              onClick={() =>
+                downloadJsonFile(
+                  SAMPLE_COLLOCATIONS_JSON_TEMPLATE,
+                  "mau-collocation-collocation-master.json",
+                )
+              }
+            >
+              <Download className="h-3.5 w-3.5" /> Tải file JSON mẫu
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              onClick={() => {
+                void navigator.clipboard.writeText(COLLOCATIONS_JSON_SCHEMA_TEXT);
+                toast.success("Đã sao chép schema JSON từ vựng.");
+              }}
+            >
+              <Copy className="h-3.5 w-3.5" /> Copy schema JSON
+            </Button>
+          </div>
+
+          <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-border bg-muted/30 p-5 text-center transition-colors hover:border-primary/50 hover:bg-lavender/20">
+            <Upload className="h-6 w-6 text-primary" />
+            <span className="mt-2 text-sm font-medium text-foreground">
+              Chọn hoặc kéo thả tệp .json vào đây
+            </span>
+            <span className="mt-0.5 text-xs text-muted-foreground">
+              Chỉ chấp nhận định dạng JSON
+            </span>
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => void handleFileChange(e.target.files?.[0] ?? null)}
+            />
+          </label>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="vocab-json-text">Hoặc dán nội dung JSON</Label>
+            <Textarea
+              id="vocab-json-text"
+              rows={7}
+              value={rawText}
+              onChange={(e) => {
+                setRawText(e.target.value);
+                setParsedItems(null);
+              }}
+              placeholder='[ { "expression": "bridge the gap", "vietnamese_meaning": "thu hẹp khoảng cách" } ]'
+              className="font-mono text-xs"
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => handleValidate(rawText)}
+            >
+              Kiểm tra JSON & Xem trước
+            </Button>
+          </div>
+
+          {errors.length > 0 && (
+            <div className="space-y-1 rounded-xl border border-destructive/40 bg-blush/50 p-3 text-xs text-blush-foreground">
+              <p className="font-semibold">Phát hiện lỗi trong JSON:</p>
+              <ul className="list-inside list-disc space-y-0.5">
+                {errors.map((err, idx) => (
+                  <li key={idx}>{err}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {parsedItems && (
+            <div className="space-y-3 rounded-xl border border-border bg-muted/30 p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <p className="text-sm font-semibold text-foreground">
+                    Hợp lệ: {parsedItems.length} cụm từ
+                  </p>
+                  <p className="text-muted-foreground">
+                    Trùng với kho hiện có: <strong>{duplicateCount}</strong> · Thiếu
+                    nghĩa/định nghĩa/ví dụ: <strong>{missingCount}</strong>
+                  </p>
+                </div>
+                {missingCount > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="gap-1.5"
+                    disabled={aiFilling}
+                    onClick={() => void handleAiFill()}
+                  >
+                    {aiFilling ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    AI điền bù ({missingCount})
+                  </Button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 border-t border-border/60 pt-3">
+                <span className="font-medium text-foreground">Khi gặp từ trùng:</span>
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="radio"
+                    name="vocab-dup-mode"
+                    checked={duplicateMode === "skip"}
+                    onChange={() => setDuplicateMode("skip")}
+                  />
+                  <span>Bỏ qua trùng</span>
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="radio"
+                    name="vocab-dup-mode"
+                    checked={duplicateMode === "overwrite"}
+                    onChange={() => setDuplicateMode("overwrite")}
+                  />
+                  <span>Ghi đè (từ cá nhân)</span>
+                </label>
+              </div>
+
+              <div className="max-h-40 space-y-1.5 overflow-y-auto border-t border-border/60 pt-2">
+                {parsedItems.slice(0, 12).map((it, idx) => {
+                  const isDup = existingExpressions.has(
+                    it.expression.trim().toLowerCase(),
+                  );
+                  return (
+                    <div
+                      key={`${it.expression}-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-card px-2.5 py-1.5"
+                    >
+                      <span className="truncate font-medium text-foreground">
+                        {it.expression}
+                        {it.vietnamese_meaning ? ` — ${it.vietnamese_meaning}` : ""}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {isDup && (
+                          <Badge variant="outline" className="text-[10px]">
+                            Trùng
+                          </Badge>
+                        )}
+                        {(!it.vietnamese_meaning || !it.example_sentence) && (
+                          <Badge className="bg-blush text-[10px] text-blush-foreground">
+                            Thiếu
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                {parsedItems.length > 12 && (
+                  <p className="text-center text-[11px] text-muted-foreground">
+                    ...và {parsedItems.length - 12} cụm từ khác
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+            >
+              Đóng
+            </Button>
+            <Button
+              type="button"
+              disabled={!parsedItems || parsedItems.length === 0 || importing}
+              onClick={() => void handleConfirmImport()}
+            >
+              {importing
+                ? "Đang nhập..."
+                : `Nhập ${parsedItems?.length ?? 0} cụm từ`}
+            </Button>
+          </DialogFooter>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function VocabularyPage() {
   const [searchParams] = useSearchParams();
   const {
     collocations,
+    customCollocations,
     progressMap,
     toggleBookmark,
     setMasteryStatus,
     addCollocation,
+    bulkImportCollocations,
     updateCollocation,
     deleteCollocation,
   } = useLearning();
@@ -675,8 +1003,22 @@ export function VocabularyPage() {
   const [viewMode, setViewMode] = useState<"card" | "table">("card");
   const [visibleCount, setVisibleCount] = useState(36);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<Collocation | null>(null);
   const [deletingItem, setDeletingItem] = useState<Collocation | null>(null);
+
+  const existingExpressionSet = useMemo(
+    () => new Set(collocations.map((c) => c.expression.trim().toLowerCase())),
+    [collocations],
+  );
+
+  async function handleExportBackup() {
+    const customExams = (await loadUserExamsAsync()).filter(
+      (e) => e.id !== SAMPLE_EXAM_2026.id,
+    );
+    exportFullBackupJson({ exams: customExams, customCollocations });
+    toast.success("Đã xuất tệp sao lưu JSON tổng.");
+  }
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -762,6 +1104,26 @@ export function VocabularyPage() {
               <List className="h-3.5 w-3.5" /> Bảng
             </Button>
           </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            onClick={() => setImportOpen(true)}
+          >
+            <FileJson className="h-4 w-4" /> Nhập JSON
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            onClick={() => void handleExportBackup()}
+          >
+            <Download className="h-4 w-4" /> Sao lưu
+          </Button>
 
           <Button
             type="button"
@@ -966,15 +1328,13 @@ export function VocabularyPage() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="inline-flex items-center gap-1">
-                        <Button
-                          size="icon"
-                          variant="ghost"
+                        <SpeakButton
+                          id={item.id}
+                          kind="expr"
+                          text={item.expression}
                           className="h-8 w-8"
-                          onClick={() => speakEnglish(item.expression)}
-                          aria-label="Phát âm"
-                        >
-                          <Volume2 className="h-4 w-4" />
-                        </Button>
+                          ariaLabel={`Phát âm ${item.expression}`}
+                        />
                         <Button
                           size="icon"
                           variant="ghost"
@@ -1060,6 +1420,13 @@ export function VocabularyPage() {
           if (editingItem) await updateCollocation(editingItem.id, data);
           else await addCollocation(data);
         }}
+      />
+
+      <VocabJsonImportDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        existingExpressions={existingExpressionSet}
+        onImport={bulkImportCollocations}
       />
 
       <AlertDialog
